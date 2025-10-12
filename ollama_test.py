@@ -10,7 +10,7 @@ def query_ollama(user_input, stance, model="mistral"):
         "Finish with a short conclusion. "
         "Do not write essays, keep it sharp like in a debate competition."
     )
-
+ 
     # Modify based on stance
     if stance == "support":
         system_prompt = "Argue IN FAVOR of the user's argument. " + system_prompt

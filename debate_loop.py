@@ -35,7 +35,7 @@ def record_and_transcribe(duration=5):
 # ------------------------
 # Debate AI (Mistral via Ollama)
 # ------------------------
-def query_ollama(user_input, stance, model="mistral"):
+def query_ollama(user_input, stance, model="gemmea:2b"):
     system_prompt = (
         "You are a debate AI. Your role is to debate either in favor or against the user's argument. "
         "Debate style: Strictly 3–4 sentences. "

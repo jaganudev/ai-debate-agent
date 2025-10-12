@@ -1,18 +1,19 @@
 import streamlit as st
 import ollama
-from gtts import gTTS
 import os
 import sounddevice as sd
 import vosk
 import sys
 import queue
 import json
+import pyttsx3
 
 # ------------------------
-# STT Setup
+# ✅ STT Setup (Vosk)
 # ------------------------
-model = vosk.Model("model")  # vosk model folder
+model = vosk.Model("model")  # Folder containing vosk model
 q = queue.Queue()
+DEVICE_INDEX = 1  # Change if your mic uses another index
 
 def callback(indata, frames, time, status):
     if status:
@@ -22,28 +23,32 @@ def callback(indata, frames, time, status):
 def record_and_transcribe(duration=5):
     """Record voice from mic and transcribe using Vosk"""
     with sd.RawInputStream(samplerate=16000, blocksize=8000, dtype='int16',
-                           channels=1, callback=callback):
+                           channels=1, callback=callback, device=DEVICE_INDEX):
         st.info("🎤 Speak now...")
         rec = vosk.KaldiRecognizer(model, 16000)
         for _ in range(int(duration * 16000 / 8000)):
             data = q.get()
             if rec.AcceptWaveform(data):
                 result = json.loads(rec.Result())
-                return result.get("text", "")
+                text = result.get("text", "")
+                print("🎙️ You said:", text)
+                return text
         result = json.loads(rec.FinalResult())
-        return result.get("text", "")
+        text = result.get("text", "")
+        print("🎙️ Final text:", text)
+        return text
+
 
 # ------------------------
-# Debate AI (Mistral via Ollama)
+# 🧠 Debate AI (Gemma via Ollama) — Streaming Version
 # ------------------------
-def query_ollama(user_input, stance, model="mistral"):
+def query_ollama_stream(user_input, stance, model="gemma:2b"):
     system_prompt = (
-        "You are a debate AI. Your role is to debate either in favor or against the user's argument. "
-        "Debate style: Strictly 3–4 sentences. "
-        "Always define key terms briefly. "
-        "Give 1 clear logical reason with evidence. "
-        "Finish with a short conclusion. "
-        "Do not write essays, keep it sharp like in a debate competition."
+        "You are a debate AI. Format your answer in 3 parts:\n"
+        "Definition – define key term briefly.\n"
+        " Argument – give one logical reason with a fact/example.\n"
+        " Conclusion – short closing line.\n"
+        "Keep tone formal, concise, and debate-style."
     )
 
     if stance == "support":
@@ -51,48 +56,87 @@ def query_ollama(user_input, stance, model="mistral"):
     else:
         system_prompt = "Argue AGAINST the user's argument. " + system_prompt
 
-    response = ollama.chat(model=model, messages=[
-        {"role": "system", "content": system_prompt},
+    if "context" not in st.session_state:
+        st.session_state["context"] = []
+
+    messages = [{"role": "system", "content": system_prompt}] + st.session_state["context"] + [
         {"role": "user", "content": user_input}
-    ])
-    return response['message']['content']
+    ]
+
+    placeholder = st.empty()
+    full_reply = ""
+
+    with st.spinner("🤖 AI is thinking..."):
+        for chunk in ollama.chat(model=model, messages=messages, stream=True):
+            if "message" in chunk and "content" in chunk["message"]:
+                word = chunk["message"]["content"]
+                full_reply += word
+                placeholder.markdown(f"🤖 **AI:** {full_reply}▌")
+        placeholder.markdown(f"🤖 **AI:** {full_reply}")
+
+    st.session_state["context"].append({"role": "user", "content": user_input})
+    st.session_state["context"].append({"role": "assistant", "content": full_reply})
+
+    return full_reply
+
 
 # ------------------------
-# TTS with gTTS
+# 🔊 Instant Offline Voice (pyttsx3)
 # ------------------------
-def speak_text(text, filename="reply.mp3"):
-    tts = gTTS(text=text, lang='en')
-    tts.save(filename)
-    audio_file = open(filename, "rb")
-    audio_bytes = audio_file.read()
-    return audio_bytes
+def speak_text(text):
+    engine = pyttsx3.init()
+    engine.setProperty("rate", 210)     # from 175 → 210 or 230
+    engine.setProperty("volume", 1.0)
+    voices = engine.getProperty("voices")
+    engine.setProperty("voice", voices[1].id if len(voices) > 1 else voices[0].id)
+    engine.say(text)
+    engine.runAndWait()
 
 # ------------------------
-# STREAMLIT APP
+# 💬 STREAMLIT UI
 # ------------------------
-st.title("🎤 AI Debate Partner")
+st.set_page_config(page_title="AI Debate Partner", page_icon="🎤")
+st.title("🎤 AI Debate Partner :)")
 
-# Initialize session state for chat history
 if "messages" not in st.session_state:
     st.session_state["messages"] = []
 
-stance_choice = st.radio("Choose stance:", ["support", "oppose"])
+if st.button("🧹 Reset Debate"):
+    st.session_state["context"] = []
+    st.session_state["messages"] = []
+    st.success("Debate history cleared!")
 
-if st.button("🎤 Speak"):
+stance_choice = st.radio("Choose your stance:", ["support", "oppose"])
+
+col1, col2 = st.columns(2)
+with col1:
+    speak_clicked = st.button("🎙️ Speak (voice)")
+with col2:
+    typed_input = st.text_input("💬 Or type your argument here:")
+
+user_text = None
+if speak_clicked:
     user_text = record_and_transcribe(5)
-    ai_reply = query_ollama(user_text, stance_choice)
+elif typed_input.strip() != "":
+    user_text = typed_input
 
-    # Save both user and AI messages in history
+if user_text:
+    # 🧑 Show user input
+    st.markdown(f"🧑 **You:** {user_text}")
+
+    # 🤖 Get AI reply
+    ai_reply = query_ollama_stream(user_text, stance_choice)
+
+    # 🔊 Play voice after full text generated
+    speak_text(ai_reply)
+
+    # 💾 Save message log
     st.session_state["messages"].append(("You", user_text))
     st.session_state["messages"].append(("AI", ai_reply))
 
-    # Generate speech
-    audio_bytes = speak_text(ai_reply)
-    st.audio(audio_bytes, format="audio/mp3")
-
-# Display full chat history
-st.subheader("🗨️ Debate Conversation")
-for sender, msg in st.session_state["messages"]:
+# 🗨️ Show only past conversation (not current duplicate)
+st.subheader("🗨️ Previous Debate Conversation")
+for sender, msg in st.session_state["messages"][:-2]:  # skip last live-rendered reply
     if sender == "You":
         st.markdown(f"🧑 **You:** {msg}")
     else:
